@@ -1,0 +1,65 @@
+diff --git a/.github/patch/remove_64bits_syscall_on_32bit_linux.patch b/.github/patch/remove_64bits_syscall_on_32bit_linux.patch
+index 7c9c7c8..dbb59b7 100644
+--- a/.github/patch/remove_64bits_syscall_on_32bit_linux.patch
++++ b/.github/patch/remove_64bits_syscall_on_32bit_linux.patch
+@@ -1,33 +1,50 @@
+ From bef1938b64a444911de119db613e60b9078ddd81 Mon Sep 17 00:00:00 2001
+ From: wwqgtxx <wwqgtxx@gmail.com>
+ Date: Sat, 9 May 2026 00:05:48 +0800
+-Subject: [PATCH] Disable futex_time64 again
++Subject: [PATCH] Disable futex_time64 again (adapted for Go 1.27)
+ 
+ ---
+- src/runtime/os_linux32.go | 6 ------
+- 1 file changed, 6 deletions(-)
++ src/runtime/os_linux32.go | 16 +---------------
++ 1 file changed, 1 insertion(+), 15 deletions(-)
+ 
+ diff --git a/src/runtime/os_linux32.go b/src/runtime/os_linux32.go
+-index 1ee1cdcaf90051..4aa42132d73739 100644
++index fc206bb..814a547 100644
+ --- a/src/runtime/os_linux32.go
+ +++ b/src/runtime/os_linux32.go
+-@@ -24,9 +24,6 @@ var use64bitsTimeOn32bits bool
++@@ -25,13 +25,7 @@ import (
++ // the version check above all report parseable uname strings, so
++ // reaching the probing fallback generally means we are on neither,
++ // and probing is the safest available signal.
++-func configure64bitsTimeOn32BitsArchitectures() {
++-	if kv, ok := getKernelVersion(); ok {
++-		use64bitsTimeOn32bits = kv.GE(5, 1)
++-		return
++-	}
++-	use64bitsTimeOn32bits = probeFutexTime64()
++-}
+++func configure64bitsTimeOn32BitsArchitectures() {}
++ 
++ // probeFutexTime64 reports whether the futex_time64 syscall is
++ // available on the running kernel. It issues a FUTEX_WAKE_PRIVATE
++@@ -54,10 +48,6 @@ var use64bitsTimeOn32bits bool
+  
+  //go:nosplit
+  func futex(addr unsafe.Pointer, op int32, val uint32, ts *timespec, addr2 unsafe.Pointer, val3 uint32) int32 {
+ -	if use64bitsTimeOn32bits {
+ -		return futex_time64(addr, op, val, ts, addr2, val3)
+ -	}
+- 	// Downgrade ts.
++-
+  	var ts32 timespec32
+  	var pts32 *timespec32
+-@@ -45,9 +42,6 @@ func timer_settime64(timerid int32, flags int32, new, old *itimerspec) int32
++ 	if ts != nil {
++@@ -75,10 +65,6 @@ func timer_settime64(timerid int32, flags int32, new, old *itimerspec) int32
+  
+  //go:nosplit
+  func timer_settime(timerid int32, flags int32, new, old *itimerspec) int32 {
+ -	if use64bitsTimeOn32bits {
+ -		return timer_settime64(timerid, flags, new, old)
+ -	}
+- 
++-
+  	var newts, oldts itimerspec32
+- 	var new32, old32 *itimerspec32
+\ No newline at end of file
++ 	var new32, old32 *itimerspec32
++ 

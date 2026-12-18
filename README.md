@@ -161,7 +161,7 @@ Upstream is checked daily at 01:00 UTC (04:00 Moscow time):
   signs APKs using CMFA's standard process. Publishing follows a successful build.
 
 The workflow uses Java 21 and Go 1.27 from MetaCubeX's Android-compatible fork,
-with CMFA's upstream Go runtime patches. Gradle Wrapper, AGP, Kotlin, Android SDK,
+with CMFA's Go runtime patches (updated for Go 1.27). Gradle Wrapper, AGP, Kotlin, Android SDK,
 NDK, Build Tools, and CMake follow the selected upstream CMFA configuration.
 The currently tracked configuration uses Gradle 8.10.2, AGP 8.8.0, Kotlin 2.1.0,
 SDK 35, and NDK `29.0.14206865`. Builds use the standard Android environment on
@@ -172,7 +172,7 @@ Go dependencies are resolved through modules, as in upstream. APK compilation
 and our core tests use no vendoring or `GOFLAGS` override. Dependencies follow
 `go.mod` and `go.sum` through the module cache; missing dependencies require
 network access.
-The Go runtime patches come from upstream CMFA and do not restrict TUN.
+The Go runtime patches come from upstream CMFA (with `remove_64bits_syscall_on_32bit_linux.patch` updated in `patches/cmfa/0005-update-go-1.27-runtime-patch.patch` for Go 1.27's `os_linux32.go`) and do not restrict TUN.
 An upstream change incompatible with the patches or tools fails CI instead of
 silently skipping changes.
 

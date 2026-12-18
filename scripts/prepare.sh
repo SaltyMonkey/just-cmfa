@@ -119,7 +119,8 @@ included.
 Android TUN code and with_gvisor/cmfa tags are preserved. Router patch 0011 and
 connections-count API patch 0012 are excluded. App/runtime versions carry a Slim
 suffix. BundleMRS.7z is not downloaded. CMake reads the pinned core SHA without
-Git history. Runtime patch files receive a terminal newline when missing.
+Git history. CMFA's 32-bit Go runtime patch is updated for Go 1.27, and runtime
+patch files receive a terminal newline when missing.
 
 Separate Just CMFA application IDs allow installation alongside official CMFA.
 Launcher names and external-control actions use the downstream identity.
