@@ -107,17 +107,24 @@ publish() {
             "- Android versionCode: " + (.version_code | tostring)' "$source_dir/DOWNSTREAM.json"
         printf '%s\n\n' "- Builder commit: $builder_sha"
         cat <<'EOF'
-Android TUN and gVisor are preserved. TUN restrictions and patch 0012
-(connections-count API) are excluded.
+Android TUN and gVisor are preserved; router TUN limits and the extra
+`/connections/count` API are omitted. Separate application IDs allow
+installing alongside official CMFA.
 
-Optional protocols, HTTP debug, rule-bundle extraction and core self-update
-are disabled. SOCKS5 destination resolution, least-connections balancing and
-fixes from JustClash Core Slim are included. See the builder README and
-build-info.json for the complete profile.
+Disabled: EasyTier, Tailscale, ZeroTier, TrustTunnel, Hysteria 1, ShadowQUIC,
+OpenVPN, ShadowsocksR, HTTP `/debug`, rule-bundle extraction, per-rule miss
+tracking, and core self-updates.
 
-APKs: four ABIs and universal. custom-cmfa-source.tar.gz contains the patched
-app, embedded core, patched HTTP dependency, Go module manifests and builder.
-Original licenses and attribution are retained.
+Included: SOCKS5 local destination resolution, `least-connections` and
+`time-rotation` balancing, updated uTLS profiles and Go 1.27 ML-DSA support,
+`mihomo/<version>` default User-Agent, optional HWID headers in Override ->
+Providers, and fixes from JustClash Core Slim. See the builder README and
+build-info.json for details.
+
+Assets: APKs for four ABIs and universal, checksums, and
+`custom-cmfa-source.tar.gz` (modified app, core, `.downstream-deps`, Go module
+manifests, and `.downstream-builder`). Original licenses and attribution are
+retained.
 EOF
     } > "$notes"
     [[ "$channel" != alpha ]] || options=(--prerelease --latest=false)

@@ -1,0 +1,12 @@
+diff --git a/config/config.go b/config/config.go
+--- a/config/config.go
++++ b/config/config.go
+@@ -505,7 +505,7 @@ func DefaultRawConfig() *RawConfig {
+ 		ProxyGroup:        []map[string]any{},
+ 		TCPConcurrent:     false,
+ 		FindProcessMode:   process.FindProcessStrict,
+-		GlobalUA:          "clash.meta/" + C.Version,
++		GlobalUA:          C.MihomoName + "/" + C.Version,
+ 		ETagSupport:       true,
+ 		DNS: RawDNS{
+ 			Enable:         false,

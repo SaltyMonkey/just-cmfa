@@ -1,0 +1,630 @@
+diff --git a/core/src/main/golang/native/config/fetch.go b/core/src/main/golang/native/config/fetch.go
+index c89cf4a..f0aa6df 100644
+--- a/core/src/main/golang/native/config/fetch.go
++++ b/core/src/main/golang/native/config/fetch.go
+@@ -18,6 +18,7 @@ import (
+ 
+ 	"github.com/metacubex/mihomo/adapter/provider"
+ 	clashHttp "github.com/metacubex/mihomo/component/http"
++	C "github.com/metacubex/mihomo/constant"
+ 	RB "github.com/metacubex/mihomo/rules/bundle"
+ )
+ 
+@@ -38,8 +39,61 @@ type fetchHeader struct {
+ 	ProfileUpdateInterval string
+ }
+ 
+-func openUrl(ctx context.Context, url string) (io.ReadCloser, fetchHeader, error) {
+-	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, http.Header{"User-Agent": {"ClashMetaForAndroid/" + app.VersionName()}}, nil)
++func defaultUserAgent() string {
++	return C.MihomoName + "/" + C.Version
++}
++
++func buildFetchHeaders(extra http.Header, defaultUA string, includeHwid bool) http.Header {
++	headers := make(http.Header)
++	for k, values := range extra {
++		for _, v := range values {
++			headers.Add(k, v)
++		}
++	}
++	if includeHwid {
++		for k, v := range hwidHeaders() {
++			if headers.Get(k) == "" {
++				headers.Set(k, v)
++			}
++		}
++	}
++	if headers.Get("User-Agent") == "" {
++		if defaultUA == "" {
++			defaultUA = defaultUserAgent()
++		}
++		headers.Set("User-Agent", defaultUA)
++	}
++	return headers
++}
++
++func extractProviderHeaders(provider map[string]any) http.Header {
++	raw, ok := provider["header"].(map[string]any)
++	if !ok || len(raw) == 0 {
++		return nil
++	}
++	result := make(http.Header, len(raw))
++	for k, v := range raw {
++		switch vals := v.(type) {
++		case []string:
++			for _, s := range vals {
++				result.Add(k, s)
++			}
++		case []any:
++			for _, item := range vals {
++				if s, ok := item.(string); ok {
++					result.Add(k, s)
++				}
++			}
++		case string:
++			result.Add(k, vals)
++		}
++	}
++	return result
++}
++
++func openUrl(ctx context.Context, url string, extraHeaders http.Header) (io.ReadCloser, fetchHeader, error) {
++	headers := buildFetchHeaders(extraHeaders, "", false)
++	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, headers, nil)
+ 
+ 	if err != nil {
+ 		return nil, fetchHeader{}, err
+@@ -55,7 +109,7 @@ func openContent(url string) (io.ReadCloser, error) {
+ 	return app.OpenContent(url)
+ }
+ 
+-func fetch(url *U.URL, file string) (fetchHeader, error) {
++func fetch(url *U.URL, file string, extraHeaders http.Header) (fetchHeader, error) {
+ 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+ 	defer cancel()
+ 
+@@ -65,7 +119,7 @@ func fetch(url *U.URL, file string) (fetchHeader, error) {
+ 
+ 	switch url.Scheme {
+ 	case "http", "https":
+-		reader, header, err = openUrl(ctx, url.String())
++		reader, header, err = openUrl(ctx, url.String(), extraHeaders)
+ 	case "content":
+ 		reader, err = openContent(url.String())
+ 	default:
+@@ -171,7 +225,7 @@ func FetchAndValid(
+ 
+ 		reportStatus(string(bytes))
+ 
+-		header, err := fetch(url, configPath)
++		header, err := fetch(url, configPath, buildFetchHeaders(nil, "", true))
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -235,7 +289,7 @@ func FetchAndValid(
+ 			}
+ 		}
+ 
+-		_, _ = fetch(url, ps)
++		_, _ = fetch(url, ps, buildFetchHeaders(extractProviderHeaders(provider), rawCfg.GlobalUA, prefix == PROXIES))
+ 	})
+ 
+ 	bytes, _ := json.Marshal(&Status{
+diff --git a/core/src/main/golang/native/config/hwid_test.go b/core/src/main/golang/native/config/hwid_test.go
+new file mode 100644
+index 0000000..dd75b8a
+--- /dev/null
++++ b/core/src/main/golang/native/config/hwid_test.go
+@@ -0,0 +1,234 @@
++package config
++
++import (
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"reflect"
++	"sync"
++	"testing"
++
++	rawConfig "github.com/metacubex/mihomo/config"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++const testOverrideWithDevice = `{"clash-for-android":{"send-hwid":true,"hwid":"9774d56d682e549c","device-os":"Android","ver-os":"15","device-model":"Google Pixel 8"}}`
++
++func setupTestOverride(t *testing.T, persistJSON string) {
++	t.Helper()
++
++	prevHome := C.Path.HomeDir()
++	prevSession := ReadOverride(OverrideSlotSession)
++
++	t.Cleanup(func() {
++		C.SetHomeDir(prevHome)
++		WriteOverride(OverrideSlotSession, prevSession)
++	})
++
++	C.SetHomeDir(t.TempDir())
++	WriteOverride(OverrideSlotSession, defaultSessionOverride)
++	if persistJSON != "" {
++		WriteOverride(OverrideSlotPersist, persistJSON)
++	}
++}
++
++func TestShouldSendHwid(t *testing.T) {
++	setupTestOverride(t, "")
++	if ShouldSendHwid() {
++		t.Fatal("expected ShouldSendHwid to be false by default")
++	}
++
++	WriteOverride(OverrideSlotPersist, testOverrideWithDevice)
++	if !ShouldSendHwid() {
++		t.Fatal("expected ShouldSendHwid to be true when persist override sets send-hwid=true")
++	}
++
++	WriteOverride(OverrideSlotSession, `{"clash-for-android":{"send-hwid":false}}`)
++	if ShouldSendHwid() {
++		t.Fatal("expected session override false to override persist override")
++	}
++}
++
++func TestBuildFetchHeaders(t *testing.T) {
++	setupTestOverride(t, `{"clash-for-android":{"send-hwid":false}}`)
++
++	disabled := buildFetchHeaders(nil, "", true)
++	if got, want := disabled.Get("User-Agent"), C.MihomoName+"/"+C.Version; got != want {
++		t.Fatalf("User-Agent = %q, want %q", got, want)
++	}
++	if disabled.Get("x-hwid") != "" {
++		t.Fatalf("expected no x-hwid header when disabled, got %q", disabled.Get("x-hwid"))
++	}
++
++	WriteOverride(OverrideSlotPersist, testOverrideWithDevice)
++	enabled := buildFetchHeaders(nil, "", true)
++	for k, want := range map[string]string{
++		"User-Agent":     C.MihomoName + "/" + C.Version,
++		"x-hwid":         "9774d56d682e549c",
++		"x-device-os":    "Android",
++		"x-ver-os":       "15",
++		"x-device-model": "Google Pixel 8",
++	} {
++		if got := enabled.Get(k); got != want {
++			t.Fatalf("header %q = %q, want %q", k, got, want)
++		}
++	}
++
++	custom := buildFetchHeaders(http.Header{
++		"User-Agent": {"custom-ua/1.0"},
++		"X-Hwid":     {"custom-hwid-123"},
++	}, "", true)
++	if got := custom.Get("User-Agent"); got != "custom-ua/1.0" {
++		t.Fatalf("custom User-Agent overwritten: %q", got)
++	}
++	if got := custom.Get("x-hwid"); got != "custom-hwid-123" {
++		t.Fatalf("custom x-hwid overwritten: %q", got)
++	}
++}
++
++func TestPatchProvidersHwidHeaders(t *testing.T) {
++	setupTestOverride(t, testOverrideWithDevice)
++	dir := t.TempDir()
++
++	cfg := rawConfig.DefaultRawConfig()
++	cfg.ProxyProvider = map[string]map[string]any{
++		"sub-http": {
++			"type": "http",
++			"url":  "https://example.com/sub",
++		},
++		"sub-custom": {
++			"type": "http",
++			"url":  "https://example.com/custom",
++			"header": map[string]any{
++				"X-HWID": []string{"manual-hwid-999"},
++			},
++		},
++		"sub-file": {
++			"type": "file",
++			"path": "local.yaml",
++		},
++	}
++	cfg.RuleProvider = map[string]map[string]any{
++		"rules-http": {
++			"type": "http",
++			"url":  "https://raw.githubusercontent.com/example/rules.yaml",
++		},
++	}
++
++	if err := patchProviders(cfg, dir); err != nil {
++		t.Fatalf("patchProviders returned error: %v", err)
++	}
++
++	subHdr, _ := cfg.ProxyProvider["sub-http"]["header"].(map[string]any)
++	wantHwid := []string{"9774d56d682e549c"}
++	if got := subHdr["x-hwid"]; !reflect.DeepEqual(got, wantHwid) {
++		t.Fatalf("sub-http x-hwid = %#v, want %#v", got, wantHwid)
++	}
++	if got := subHdr["x-device-os"]; !reflect.DeepEqual(got, []string{"Android"}) {
++		t.Fatalf("sub-http x-device-os = %#v", got)
++	}
++	if got := subHdr["x-ver-os"]; !reflect.DeepEqual(got, []string{"15"}) {
++		t.Fatalf("sub-http x-ver-os = %#v", got)
++	}
++	if got := subHdr["x-device-model"]; !reflect.DeepEqual(got, []string{"Google Pixel 8"}) {
++		t.Fatalf("sub-http x-device-model = %#v", got)
++	}
++
++	customHdr := cfg.ProxyProvider["sub-custom"]["header"].(map[string]any)
++	if got := customHdr["X-HWID"]; !reflect.DeepEqual(got, []string{"manual-hwid-999"}) {
++		t.Fatalf("custom X-HWID overwritten: %#v", got)
++	}
++	if _, dup := customHdr["x-hwid"]; dup {
++		t.Fatalf("duplicate x-hwid added alongside X-HWID: %#v", customHdr)
++	}
++	if got := customHdr["x-device-os"]; !reflect.DeepEqual(got, []string{"Android"}) {
++		t.Fatalf("sub-custom x-device-os = %#v", got)
++	}
++
++	if _, has := cfg.ProxyProvider["sub-file"]["header"]; has {
++		t.Fatalf("file provider should not get HTTP headers")
++	}
++	if _, has := cfg.RuleProvider["rules-http"]["header"]; has {
++		t.Fatalf("rule provider should not get HWID headers")
++	}
++}
++
++func TestFetchAndValidSendsMihomoUAAndHwidHeaders(t *testing.T) {
++	setupTestOverride(t, testOverrideWithDevice)
++	profileDir := t.TempDir()
++
++	var mu sync.Mutex
++	seen := make(map[string]http.Header)
++
++	var srv *httptest.Server
++	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		mu.Lock()
++		seen[r.URL.Path] = r.Header.Clone()
++		mu.Unlock()
++
++		switch r.URL.Path {
++		case "/sub":
++			_, _ = fmt.Fprintf(w, `mixed-port: 7890
++proxy-providers:
++  p1:
++    type: http
++    url: %q
++rule-providers:
++  r1:
++    type: http
++    behavior: domain
++    url: %q
++rules:
++  - RULE-SET,r1,DIRECT
++  - MATCH,DIRECT
++`, srv.URL+"/provider", srv.URL+"/rules")
++		case "/provider":
++			_, _ = w.Write([]byte("proxies:\n  - {name: direct-node, type: direct}\n"))
++		case "/rules":
++			_, _ = w.Write([]byte("payload:\n  - example.com\n"))
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer srv.Close()
++
++	if err := FetchAndValid(profileDir, srv.URL+"/sub", true, func(string) {}); err != nil {
++		t.Fatalf("FetchAndValid failed: %v", err)
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++
++	for _, path := range []string{"/sub", "/provider"} {
++		h := seen[path]
++		if h == nil {
++			t.Fatalf("expected request for %s", path)
++		}
++		if got, want := h.Get("User-Agent"), C.MihomoName+"/"+C.Version; got != want {
++			t.Fatalf("%s User-Agent = %q, want %q", path, got, want)
++		}
++		if got := h.Get("x-hwid"); got != "9774d56d682e549c" {
++			t.Fatalf("%s x-hwid = %q, want %q", path, got, "9774d56d682e549c")
++		}
++		if got := h.Get("x-device-os"); got != "Android" {
++			t.Fatalf("%s x-device-os = %q", path, got)
++		}
++		if got := h.Get("x-ver-os"); got != "15" {
++			t.Fatalf("%s x-ver-os = %q", path, got)
++		}
++		if got := h.Get("x-device-model"); got != "Google Pixel 8" {
++			t.Fatalf("%s x-device-model = %q", path, got)
++		}
++	}
++
++	rh := seen["/rules"]
++	if rh == nil {
++		t.Fatal("expected request for /rules")
++	}
++	if got, want := rh.Get("User-Agent"), C.MihomoName+"/"+C.Version; got != want {
++		t.Fatalf("/rules User-Agent = %q, want %q", got, want)
++	}
++	if got := rh.Get("x-hwid"); got != "" {
++		t.Fatalf("/rules leaked x-hwid: %q", got)
++	}
++}
+diff --git a/core/src/main/golang/native/config/override.go b/core/src/main/golang/native/config/override.go
+index cf0ae94..ff07cb6 100644
+--- a/core/src/main/golang/native/config/override.go
++++ b/core/src/main/golang/native/config/override.go
+@@ -1,8 +1,10 @@
+ package config
+ 
+ import (
++	"encoding/json"
+ 	"io"
+ 	"os"
++	"strings"
+ 
+ 	"github.com/metacubex/mihomo/constant"
+ )
+@@ -66,3 +68,65 @@ func ClearOverride(slot OverrideSlot) {
+ 		sessionOverride = defaultSessionOverride
+ 	}
+ }
++
++type overrideSettingsMeta struct {
++	ClashForAndroid struct {
++		SendHwid    *bool  `json:"send-hwid"`
++		HWID        string `json:"hwid"`
++		DeviceOS    string `json:"device-os"`
++		VerOS       string `json:"ver-os"`
++		DeviceModel string `json:"device-model"`
++	} `json:"clash-for-android"`
++}
++
++func readOverrideMeta() overrideSettingsMeta {
++	var resolved overrideSettingsMeta
++	for _, slot := range []OverrideSlot{OverrideSlotPersist, OverrideSlotSession} {
++		var meta overrideSettingsMeta
++		if err := json.Unmarshal([]byte(ReadOverride(slot)), &meta); err != nil {
++			continue
++		}
++		if meta.ClashForAndroid.SendHwid != nil {
++			resolved.ClashForAndroid.SendHwid = meta.ClashForAndroid.SendHwid
++		}
++		if h := strings.TrimSpace(meta.ClashForAndroid.HWID); h != "" {
++			resolved.ClashForAndroid.HWID = h
++		}
++		if osName := strings.TrimSpace(meta.ClashForAndroid.DeviceOS); osName != "" {
++			resolved.ClashForAndroid.DeviceOS = osName
++		}
++		if osVer := strings.TrimSpace(meta.ClashForAndroid.VerOS); osVer != "" {
++			resolved.ClashForAndroid.VerOS = osVer
++		}
++		if model := strings.TrimSpace(meta.ClashForAndroid.DeviceModel); model != "" {
++			resolved.ClashForAndroid.DeviceModel = model
++		}
++	}
++	return resolved
++}
++
++func ShouldSendHwid() bool {
++	meta := readOverrideMeta()
++	return meta.ClashForAndroid.SendHwid != nil && *meta.ClashForAndroid.SendHwid
++}
++
++func hwidHeaders() map[string]string {
++	meta := readOverrideMeta()
++	if meta.ClashForAndroid.SendHwid == nil || !*meta.ClashForAndroid.SendHwid {
++		return nil
++	}
++	headers := make(map[string]string, 4)
++	if meta.ClashForAndroid.HWID != "" {
++		headers["x-hwid"] = meta.ClashForAndroid.HWID
++	}
++	if meta.ClashForAndroid.DeviceOS != "" {
++		headers["x-device-os"] = meta.ClashForAndroid.DeviceOS
++	}
++	if meta.ClashForAndroid.VerOS != "" {
++		headers["x-ver-os"] = meta.ClashForAndroid.VerOS
++	}
++	if meta.ClashForAndroid.DeviceModel != "" {
++		headers["x-device-model"] = meta.ClashForAndroid.DeviceModel
++	}
++	return headers
++}
+diff --git a/core/src/main/golang/native/config/process.go b/core/src/main/golang/native/config/process.go
+index 0b60b1c..3318baf 100644
+--- a/core/src/main/golang/native/config/process.go
++++ b/core/src/main/golang/native/config/process.go
+@@ -106,8 +106,38 @@ func patchListeners(cfg *config.RawConfig, _ string) error {
+ 	return nil
+ }
+ 
++func hasHeaderKey(hdr map[string]any, key string) bool {
++	for existingKey := range hdr {
++		if strings.EqualFold(existingKey, key) {
++			return true
++		}
++	}
++	return false
++}
++
++func applyProviderHeaders(provider map[string]any, headers map[string]string) {
++	hdr, ok := provider["header"].(map[string]any)
++	if !ok || hdr == nil {
++		hdr = make(map[string]any, len(headers))
++		provider["header"] = hdr
++	}
++	for k, v := range headers {
++		if !hasHeaderKey(hdr, k) {
++			hdr[k] = []string{v}
++		}
++	}
++}
++
+ func patchProviders(cfg *config.RawConfig, profileDir string) error {
++	headers := hwidHeaders()
++
+ 	forEachProviders(cfg, func(index int, total int, key string, provider map[string]any, prefix string) {
++		if len(headers) > 0 && prefix == PROXIES {
++			if ptype, _ := provider["type"].(string); strings.EqualFold(ptype, "http") {
++				applyProviderHeaders(provider, headers)
++			}
++		}
++
+ 		path, _ := provider["path"].(string)
+ 		if len(path) > 0 {
+ 			path = common.ResolveAsRoot(path)
+diff --git a/core/src/main/java/com/github/kr328/clash/core/Clash.kt b/core/src/main/java/com/github/kr328/clash/core/Clash.kt
+index edba62b..aeb0bba 100644
+--- a/core/src/main/java/com/github/kr328/clash/core/Clash.kt
++++ b/core/src/main/java/com/github/kr328/clash/core/Clash.kt
+@@ -1,5 +1,9 @@
+ package com.github.kr328.clash.core
+ 
++import android.annotation.SuppressLint
++import android.os.Build
++import android.provider.Settings
++import com.github.kr328.clash.common.Global
+ import com.github.kr328.clash.core.bridge.*
+ import com.github.kr328.clash.core.model.*
+ import com.github.kr328.clash.core.util.parseInetSocketAddress
+@@ -198,11 +202,31 @@ object Clash {
+     }
+ 
+     fun patchOverride(slot: OverrideSlot, configuration: ConfigurationOverride) {
++        val updated = if (configuration.app.sendHwid == true) {
++            configuration.copy(app = configuration.app.withDeviceInfo())
++        } else if (
++            configuration.app.hwid != null ||
++            configuration.app.deviceOs != null ||
++            configuration.app.verOs != null ||
++            configuration.app.deviceModel != null
++        ) {
++            configuration.copy(
++                app = configuration.app.copy(
++                    hwid = null,
++                    deviceOs = null,
++                    verOs = null,
++                    deviceModel = null,
++                )
++            )
++        } else {
++            configuration
++        }
++
+         Bridge.nativeWriteOverride(
+             slot.ordinal,
+             ConfigurationOverrideJson.encodeToString(
+                 ConfigurationOverride.serializer(),
+-                configuration
++                updated
+             )
+         )
+     }
+@@ -257,4 +281,31 @@ object Clash {
+     private fun parseAgeKeyPair(value: String): AgeKeyPair {
+         return Json.Default.decodeFromString(AgeKeyPair.serializer(), value)
+     }
++
++    private fun ConfigurationOverride.App.withDeviceInfo(): ConfigurationOverride.App {
++        val ctx = Global.application
++        val hwidValue = try {
++            @SuppressLint("HardwareIds")
++            Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
++                ?.trim()
++                ?.takeIf { it.isNotEmpty() }
++        } catch (_: Throwable) {
++            null
++        }
++        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
++        val model = Build.MODEL?.trim().orEmpty()
++        val modelValue = when {
++            manufacturer.isEmpty() -> model
++            model.isEmpty() -> manufacturer
++            model.startsWith(manufacturer, ignoreCase = true) -> model
++            else -> "$manufacturer $model"
++        }.takeIf { it.isNotEmpty() }
++
++        return copy(
++            hwid = hwidValue,
++            deviceOs = "Android",
++            verOs = Build.VERSION.RELEASE?.trim()?.takeIf { it.isNotEmpty() },
++            deviceModel = modelValue,
++        )
++    }
+ }
+\ No newline at end of file
+diff --git a/core/src/main/java/com/github/kr328/clash/core/model/ConfigurationOverride.kt b/core/src/main/java/com/github/kr328/clash/core/model/ConfigurationOverride.kt
+index a5367b6..1b295f5 100644
+--- a/core/src/main/java/com/github/kr328/clash/core/model/ConfigurationOverride.kt
++++ b/core/src/main/java/com/github/kr328/clash/core/model/ConfigurationOverride.kt
+@@ -140,7 +140,22 @@ data class ConfigurationOverride(
+     @Serializable
+     data class App(
+         @SerialName("append-system-dns")
+-        var appendSystemDns: Boolean? = null
++        var appendSystemDns: Boolean? = null,
++
++        @SerialName("send-hwid")
++        var sendHwid: Boolean? = null,
++
++        @SerialName("hwid")
++        var hwid: String? = null,
++
++        @SerialName("device-os")
++        var deviceOs: String? = null,
++
++        @SerialName("ver-os")
++        var verOs: String? = null,
++
++        @SerialName("device-model")
++        var deviceModel: String? = null,
+     )
+ 
+     @Serializable
+diff --git a/design/src/main/java/com/github/kr328/clash/design/OverrideSettingsDesign.kt b/design/src/main/java/com/github/kr328/clash/design/OverrideSettingsDesign.kt
+index ea4d412..58088e0 100644
+--- a/design/src/main/java/com/github/kr328/clash/design/OverrideSettingsDesign.kt
++++ b/design/src/main/java/com/github/kr328/clash/design/OverrideSettingsDesign.kt
+@@ -225,6 +225,15 @@ class OverrideSettingsDesign(
+                 placeholder = R.string.dont_modify,
+             )
+ 
++            category(R.string.providers)
++
++            selectableList(
++                value = configuration.app::sendHwid,
++                values = arrayOf<Boolean?>(null, true),
++                valuesText = arrayOf(R.string.dont_modify, R.string.send_hwid_send),
++                title = R.string.send_hwid,
++            )
++
+             category(R.string.dns)
+ 
+             val dnsDependencies: MutableList<Preference> = mutableListOf()
+diff --git a/design/src/main/res/values-ru/strings.xml b/design/src/main/res/values-ru/strings.xml
+index 196cf99..5e2a67e 100644
+--- a/design/src/main/res/values-ru/strings.xml
++++ b/design/src/main/res/values-ru/strings.xml
+@@ -178,6 +178,8 @@
+     <string name="empty">Пусто</string>
+ 
+     <string name="enabled">Включено</string>
++    <string name="send_hwid">Отправлять HWID</string>
++    <string name="send_hwid_send">Отправлять</string>
+ 
+     <string name="info">Инфо</string>
+     <string name="warning">Предупреждение</string>
+diff --git a/design/src/main/res/values/strings.xml b/design/src/main/res/values/strings.xml
+index 97a73bc..b13c754 100644
+--- a/design/src/main/res/values/strings.xml
++++ b/design/src/main/res/values/strings.xml
+@@ -195,6 +195,8 @@
+     <string name="empty">Empty</string>
+ 
+     <string name="enabled">Enabled</string>
++    <string name="send_hwid">Send HWID</string>
++    <string name="send_hwid_send">Send</string>
+ 
+     <string name="info">Info</string>
+     <string name="warning">Warning</string>

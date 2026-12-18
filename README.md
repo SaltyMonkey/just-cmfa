@@ -10,57 +10,83 @@ MetaCubeX and is not an official CMFA release.
 
 - **TUN patches are excluded.** Android VPN, upstream TUN stack selection,
   gVisor, and the `foss,with_gvisor,cmfa` tags are preserved in both Android flavors.
-- **Patch `0012` is excluded:** the additional `/connections/count` API is absent.
-- The core comes from the submodule pinned by the selected CMFA revision.
-  The builder does not independently update mihomo's `Alpha` branch; tracking two
-  moving upstreams independently would make JNI compatibility unnecessarily exciting.
-- Router CI patches `0001` and `0015` are replaced with Android build workflows.
-  Temporary branches, source mirroring, and `BUILDER_TOKEN` are unnecessary.
-- The JNI bridge reads the saved core SHA, so CMake does not require Git history
-  when building from an extracted source archive.
+- **Router CI, CLI-only, and `0012` patches are excluded:** router build
+  workflows, `mihomo yq`, and the `/connections/count` API are omitted; Android
+  builds use [build.yml](.github/workflows/build.yml) with Go `1.27`.
+- The core comes from the submodule pinned by the selected CMFA revision rather
+  than tracking mihomo's `Alpha` branch independently.
 
 ## Differences from upstream CMFA
 
 EasyTier, Tailscale, ZeroTier, TrustTunnel, Hysteria 1, ShadowQUIC, OpenVPN,
-ShadowsocksR, HTTP `/debug`, core self-updates through the API, and extraction of
-`BundleMRS.7z` are disabled. The bundle archive is also excluded from APK downloads.
-Regular rule providers, including individual MRS files, remain supported.
-Hysteria 2, Shadowsocks, and Snell are retained. Android VPN and its native code
-are unchanged.
+ShadowsocksR, HTTP `/debug`, core self-updates through the API, per-rule miss
+tracking (`missCount`/`missAt`), and extraction of `BundleMRS.7z` are disabled.
+The bundle archive is also excluded from APK downloads. Regular rule providers,
+including individual MRS files, remain supported. Hysteria 2, Shadowsocks, and
+Snell are retained. Android VPN and TUN handling are unchanged.
 
-Providers skip nodes using disabled protocols and log a warning. An update with
-no usable nodes fails and preserves the previous list. An explicitly configured
-unsupported outbound remains a configuration error.
+Providers skip invalid or disabled proxy entries and log a warning. An update
+with no usable nodes fails and preserves the previous list. An explicitly
+configured unsupported outbound remains a configuration error.
 
 Other changes, including patches from [JustClash Core Slim](https://github.com/SaltyMonkey/justclash-core-slim):
 
-- SOCKS5 supports `resolve-destination: true` for local TCP destination resolution.
-- `load-balance` groups support `strategy: least-connections`.
-- Atomic fake IP persistence and fixes for URL-test and XHTTP.
+- SOCKS5 supports `resolve-destination: true` for local TCP destination resolution,
+  and SOCKS5 UDP decoding is bounded strictly to received datagram bytes.
+- `load-balance` groups support `strategy: least-connections` and
+  `strategy: time-rotation` (10-minute window per healthy member).
+- Atomic fake IP persistence (deferring range-mismatch flushes until the new
+  pool serves), URL-test and fallback provider selection fixes, and XHTTP
+  compatibility plus HTTP/2 dial coalescing per address.
+- Xray `raw` transport normalization to `tcp` in VLESS, VMess, and Trojan share links.
 - REALITY advertises client version `26.11.9` instead of `1.8.2` for testing
   server-side `minVer` checks. Only the advertised version changes; this does not
   provide full feature compatibility with Xray `26.11.9`. ML-DSA-65 certificate
-  verification (`mldsa65Verify`) is not implemented. Passing the version check
-  does not add that verification or guarantee a successful connection with the
-  server's configuration.
-- Fallback groups select the first alive proxy when the saved selection is absent,
-  while preserving that selection for when its provider returns.
-- The correct `custom-certificates` configuration key.
-- HTTP controller limits, a correct initial `/memory` response, and cancellation
-  of delay checks when their API requests are cancelled.
-- Cleanup of idle TPROXY UDP sockets and termination of retries when local socket
-  resources are exhausted.
-- A 32 KiB limit on temporary HTTP/2 send buffers in both HTTP client implementations.
-  The dependency replacement is applied to all three CMFA Go modules.
-- Closed HTTP/2 connections stop their idle and health-check timers so those timers
-  do not retain connection buffers.
+  verification (`mldsa65Verify`) is not implemented for REALITY (the uTLS ML-DSA
+  patches cover standard TLS 1.3 `CertificateVerify`). Passing the version check
+  does not add REALITY `mldsa65Verify` or guarantee a successful connection.
+- Updated uTLS profiles (`Chrome 155–159`, `Edge 157–158`, `iOS 26` / `Safari 26.3`,
+  `Firefox 156/160/161/162`, and `edge` in the `random` pool), uniform Chrome extension
+  shuffling, retained secondary classical key-share private keys, TLS 1.3 ML-DSA
+  support on Go 1.27, and ECH, session-resumption, record-read, and stdlib TLS
+  cleanups. The dependency replacements are applied to all three CMFA Go modules.
+- Provider refresh/backoff hardening: single overdue startup refresh, 0–5% jitter,
+  half-interval retry deadlines on HTTP `401`/`404`/`410`/`429`, tripled backoff,
+  `size-limit` rejection before parsing, and `Last-Modified` / `If-Modified-Since`
+  caching alongside `ETag`.
+- Health-check deduplication and concurrency cap (20), probing a failed node
+  before refreshing the group's remaining filtered members, and merging extra
+  health-check filters per URL.
+- GeoData & updater improvements: custom `.dat` validation without requiring `CN`,
+  `GeoIP.dat` preservation during MMDB lookup, generation-cached `GEOSITE` matchers
+  without retaining raw category slices, a concurrency cap of 2 on cold GeoData
+  parses, HTTP `2xx` checks on initial geodata and UI downloads (with 48 MiB /
+  10,000-entry UI archive caps), and resilient periodic GEO updater retries.
+- DNS, transport, controller, and logging fixes: serialized WireGuard device
+  replacements, DoQ dial coalescing and stream ownership tracking, immediate DoT
+  connection close on context cancellation, DHCP DNS error caching/backoff/locking,
+  IPv6 `2001::/80` validation for `LookupIP4P`, `407` HTTP proxy connection close
+  with unread request bodies, the `custom-certificates` config key, HTTP
+  controller limits, a non-zero initial `/memory` response, cancellation of delay
+  tests on API request abort, WebSocket interval validation and disconnect cleanup,
+  cleanup of idle TPROXY UDP sockets, local socket-exhaustion retry stops,
+  startup `INFO` logging at all log levels, and skipping unobserved `DEBUG` formatting.
+- A 32 KiB limit on temporary HTTP/2 send buffers and timer cleanup on closed
+  HTTP/2 connections in both HTTP client implementations.
 - Fewer temporary allocations when decoding MRS domain/IP rules and
   single-threaded zstd decoding.
+- Default HTTP `User-Agent` uses `mihomo/<version>` for both profile fetches and
+  core requests; **Override -> Providers -> Send HWID** (`Do not modify` /
+  `Send`) adds `x-hwid` (`ANDROID_ID`), `x-device-os`, `x-ver-os`, and
+  `x-device-model` headers for subscription fetches and HTTP `proxy-providers`.
 
 Patch numbering is preserved for comparison with the reference project.
-Its `patches/unfinished` directory and benchmarks are excluded; patch `0026`
-retains the benchmarks from its pinned upstream PR.
-Application and core versions receive a Slim suffix.
+Router CI/CLI patches (`0001`, `0015`, `0099`, `0100`, `alpha/0063`), patch
+`0012`, `patches/disabled`, `patches/unfinished`, and standalone benchmarks are
+excluded; patch `0026` retains the benchmarks from its pinned upstream PR and
+downstream tests, and patch `0045` keeps its manager test helper locally in
+`websocket_cleanup_test.go` because `0012` is excluded. Application and core
+versions receive a Slim suffix.
 
 As in upstream CMFA, the core is a pinned revision from mihomo's `Alpha` branch.
 Both app flavors use that submodule. Stable builds select a stable CMFA release
@@ -73,7 +99,8 @@ Stable app.
 The application IDs are `com.github.just.clash.alpha` for Alpha and
 `com.github.just.clash.meta` for Stable. Launcher names are `Just CMFA Slim Alpha`
 and `Just CMFA Slim`; full application names are
-`Just Clash Meta for Android Slim Alpha` and `Just Clash Meta for Android Slim`.
+`Just Clash Meta for Android Slim Alpha` and `Just Clash Meta for Android Slim`
+(the main-menu header keeps the upstream title with a `Just Slim Edition` subtitle).
 Both variants can be installed alongside official CMFA. Each installation has
 separate profiles and settings; use export/import to transfer configuration.
 Sign all updates to your build with the same permanent key.
@@ -133,7 +160,7 @@ Upstream is checked daily at 01:00 UTC (04:00 Moscow time):
 - Tests for core packages affected by patches run first. Gradle then builds and
   signs APKs using CMFA's standard process. Publishing follows a successful build.
 
-The workflow uses Java 21 and Go 1.26 from MetaCubeX's Android-compatible fork,
+The workflow uses Java 21 and Go 1.27 from MetaCubeX's Android-compatible fork,
 with CMFA's upstream Go runtime patches. Gradle Wrapper, AGP, Kotlin, Android SDK,
 NDK, Build Tools, and CMake follow the selected upstream CMFA configuration.
 The currently tracked configuration uses Gradle 8.10.2, AGP 8.8.0, Kotlin 2.1.0,
@@ -151,18 +178,19 @@ silently skipping changes.
 
 The original `constant.TestPath` runs separately without the `cmfa` tag:
 Android mode deliberately bypasses the path restriction that this test expects.
-All tests in the 19 patched packages of the main core module run with the full
+All tests in the 31 patched packages of the main core module run with the full
 Android/Slim tag set, including both upstream tests and tests added by patches.
 The package list is `TEST_PACKAGES` in `scripts/common.sh`; update it when adding
-a patch affecting another package. The HTTP/2 patch has a separate test command.
-As in [JustClash Core Slim](https://github.com/SaltyMonkey/justclash-core-slim),
+a patch affecting another package. The HTTP/2 and uTLS patches have separate
+test commands. As in [JustClash Core Slim](https://github.com/SaltyMonkey/justclash-core-slim),
 tests use `SKIP_CONCURRENT_TEST=1`, `SKIP_INTEROP_TEST=1`, and `-count=1`.
 
 Each release contains APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`, and
 universal, plus `checksums.txt`, `build-info.json`, licenses, and
 `custom-cmfa-source.tar.gz`. The source archive includes the modified app,
-embedded core, patched HTTP dependency, Go module manifests, and a builder copy
-in `.downstream-builder`. Other Go dependencies are downloaded during preparation
+embedded core, patched HTTP and uTLS dependencies, Go module manifests, and a builder copy
+in `.downstream-builder`; CMake reads the saved core SHA so builds from the
+archive do not require `.git` history. Other Go dependencies are downloaded during preparation
 and are not bundled in the archive. CA certificates are updated before archiving.
 GEO data is downloaded by CMFA's original Gradle task.
 Workflows inside the downloaded CMFA source do not run automatically.
@@ -199,11 +227,50 @@ for the SDK, Go runtime patching, archiving, and compilation sequence.
 
 ## License and attribution
 
-CMFA, mihomo, and this modification are distributed under [GPL-3.0](LICENSE).
-Original licenses and notices are preserved. Modifications are documented in
-`DOWNSTREAM.md` and `DOWNSTREAM.json` inside the source archive.
-Third-party components retain their own licenses and attribution.
-Patches from [JustClash Core Slim](https://github.com/SaltyMonkey/justclash-core-slim)
-include work by mihomo contributors, [Citrus](https://github.com/getmikan/Citrus),
-and [prizrak-http](https://github.com/legiz-ru/prizrak-http); source references are
-preserved in the corresponding patches. No exclusive authorship is claimed.
+Just CMFA Slim is based on
+[Clash Meta for Android](https://github.com/MetaCubeX/ClashMetaForAndroid) and
+[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo), and is distributed
+under the [GNU General Public License, version 3](LICENSE). This is an
+unofficial distribution, not affiliated with or maintained by MetaCubeX.
+
+- Core and HTTP patches adapt work from
+  [JustClash Core Slim](https://github.com/SaltyMonkey/justclash-core-slim),
+  Mihomo contributors,
+  [Citrus](https://github.com/getmikan/Citrus),
+  [Prizrak-Core](https://github.com/legiz-ru/Prizrak-Core),
+  [mihomo-proxy-ros](https://github.com/Medium1992/mihomo-proxy-ros),
+  [prizrak-http](https://github.com/legiz-ru/prizrak-http),
+  [MetaCubeX/http](https://github.com/MetaCubeX/http), and
+  [heiher/frp](https://github.com/heiher/frp/blob/ip4p/client/ip4p.go).
+- uTLS patches draw on [MetaCubeX/utls](https://github.com/MetaCubeX/utls),
+  [refraction-networking/utls](https://github.com/refraction-networking/utls),
+  [Prizrak uTLS](https://github.com/legiz-ru/prizrak-utls), and
+  [Medium1992/utls](https://github.com/Medium1992/utls).
+- Browser references include [bogdanfinn/tls-client](https://github.com/bogdanfinn/tls-client),
+  [bogdanfinn/utls](https://github.com/bogdanfinn/utls),
+  [curl-impersonate](https://github.com/lexiforest/curl-impersonate),
+  [Chrome Root Store](https://chromium.googlesource.com/chromium/src/+/refs/tags/155.0.8059.40/net/data/ssl/chrome_root_store/root_store.textproto),
+  and [BoringSSL](https://github.com/google/boringssl/blob/a365138ac60f38b64bfc608b493e0f879845cb88/ssl/handshake_client.c#L530).
+- Other references include [Xray-core](https://github.com/XTLS/Xray-core/blob/v26.11.9/core/core.go),
+  [Xray REALITY docs](https://github.com/XTLS/Xray-docs-next/blob/main/docs/en/config/transports/reality.md),
+  and [MetaCubeX/go](https://github.com/MetaCubeX/go).
+
+Those contributions remain the work of their respective authors. Source
+references and revisions are retained with the relevant changes in
+[`patches/`](patches). This project does not claim sole authorship of
+incorporated code or ownership of the original projects, names, or trademarks.
+
+The app and embedded core also include third-party libraries and other
+components. Each retains its applicable license, copyright notices, and
+attribution requirements. The top-level GPL license does not replace their
+individual license texts or remove their notices. Original license and notice
+files are retained with the corresponding source, including locally modified
+dependencies under `.downstream-deps`.
+
+Each release includes the corresponding source in `custom-cmfa-source.tar.gz`,
+with modification details recorded in `DOWNSTREAM.md` and `DOWNSTREAM.json`.
+When redistributing, preserve the applicable licenses, notices, and source
+availability required by those licenses.
+
+The software is provided without warranty, as described in the applicable
+licenses.

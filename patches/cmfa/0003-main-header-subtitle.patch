@@ -1,0 +1,70 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+index b8e3a53..28f8b00 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -116,6 +116,9 @@ subprojects {
+ 
+                 resValue("string", "launch_name", "Just CMFA Slim Alpha")
+                 resValue("string", "application_name", "Just Clash Meta for Android Slim Alpha")
++                if (project.name == "design") {
++                    resValue("string", "upstream_application_name", "@string/application_name_alpha")
++                }
+ 
+                 if (isApp && !removeSuffix) {
+                     applicationIdSuffix = ".alpha"
+@@ -133,6 +136,9 @@ subprojects {
+ 
+                 resValue("string", "launch_name", "Just CMFA Slim")
+                 resValue("string", "application_name", "Just Clash Meta for Android Slim")
++                if (project.name == "design") {
++                    resValue("string", "upstream_application_name", "@string/application_name_meta")
++                }
+ 
+                 if (isApp && !removeSuffix) {
+                     applicationIdSuffix = ".meta"
+diff --git a/design/src/main/res/layout/design_main.xml b/design/src/main/res/layout/design_main.xml
+index a562970..26568cb 100644
+--- a/design/src/main/res/layout/design_main.xml
++++ b/design/src/main/res/layout/design_main.xml
+@@ -70,11 +70,25 @@
+                             android:background="@drawable/ic_clash" />
+                     </FrameLayout>
+ 
+-                    <TextView
+-                        android:layout_width="wrap_content"
++                    <LinearLayout
++                        android:layout_width="0dp"
+                         android:layout_height="wrap_content"
+-                        android:text="@string/application_name"
+-                        android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
++                        android:layout_weight="1"
++                        android:orientation="vertical">
++
++                        <TextView
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:text="@string/upstream_application_name"
++                            android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
++
++                        <TextView
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:alpha="0.7"
++                            android:text="@string/main_edition_subtitle"
++                            android:textAppearance="@style/TextAppearance.MaterialComponents.Caption" />
++                    </LinearLayout>
+                 </LinearLayout>
+ 
+                 <com.github.kr328.clash.design.view.LargeActionCard
+diff --git a/design/src/main/res/values/strings.xml b/design/src/main/res/values/strings.xml
+index a2f951e..97a73bc 100644
+--- a/design/src/main/res/values/strings.xml
++++ b/design/src/main/res/values/strings.xml
+@@ -3,6 +3,7 @@
+     <string name="launch_name_alpha">Clash Meta Alpha</string>
+     <string name="application_name_meta">Clash Meta for Android</string>
+     <string name="application_name_alpha">Clash Meta for Android Alpha</string>
++    <string name="main_edition_subtitle" translatable="false">Just Slim Edition</string>
+ 
+     <string name="stopped">Stopped</string>
+     <string name="tap_to_start">Tap to start</string>

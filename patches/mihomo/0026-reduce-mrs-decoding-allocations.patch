@@ -1,11 +1,21 @@
-Reduce temporary allocations when decoding MRS rules.
+Reduce temporary allocations while decoding MRS rules.
+
 Source: https://github.com/MetaCubeX/mihomo/pull/3423
 Pinned revision: b3c35ab197d8d21328e5f8f77847186de932d6b6
-Base revision: 478af2a57c48bdb8e85f6ed93b2c3735e90ceabd
 
-Keep the complete pinned upstream diff, including round-trip, short-read,
-corrupt-frame tests and allocation benchmarks. Reuse binary read buffers
-and decode zstd synchronously without changing the serialized MRS layout.
+Keep the PR's production changes and regression tests unchanged. Add downstream
+checks for byte-wise reads, injected I/O failures, wire-format compatibility,
+buffer ownership, allocation growth, zstd frame variants and domain fuzzing.
+
+Local comparison: Windows/amd64, Go 1.26.10, GOMAXPROCS=4; medians of three
+alternating one-second runs, before -> after:
+
+Fixture                          | B/op                 | allocs/op    | ms/op
+50,000 domain rules               | 2,965,919 -> 2,034,198 | 18,883 -> 48 | 3.866 -> 2.955
+10,000 IPv4 ranges + IPv6         | 2,420,010 -> 1,328,451 | 20,070 -> 41 | 6.540 -> 1.773
+
+B/op measures total allocated bytes per decode; timings are host-specific.
+The GC no longer gets a souvenir from every decoded word.
 
 diff --git a/component/cidr/ipcidr_set_bin.go b/component/cidr/ipcidr_set_bin.go
 index f6a0348856..0c8788be3a 100644
@@ -380,5 +390,419 @@ index 0000000000..f399f6c876
 +		if _, err := rulesMrsParse(data[:n], NewIPCidrStrategy()); err == nil {
 +			t.Fatalf("accepted truncated IP frame at %d", n)
 +		}
++	}
++}
+diff --git a/component/trie/domain_set_bin_slim_test.go b/component/trie/domain_set_bin_slim_test.go
+new file mode 100644
+--- /dev/null
++++ b/component/trie/domain_set_bin_slim_test.go
+@@ -0,0 +1,132 @@
++package trie
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"io"
++	"testing"
++)
++
++type slimDomainReader struct {
++	data []byte
++	step int
++	err  error
++}
++
++func (r *slimDomainReader) Read(p []byte) (int, error) {
++	if len(r.data) == 0 {
++		return 0, r.err
++	}
++	if len(p) > r.step {
++		p = p[:r.step]
++	}
++	n := copy(p, r.data)
++	r.data = r.data[n:]
++	if len(r.data) == 0 {
++		return n, r.err
++	}
++	return n, nil
++}
++
++func TestSlimDomainBinaryReadFailures(t *testing.T) {
++	_, data := domainBinaryFixture(t, 65)
++	wantErr := errors.New("injected reader failure")
++	// An I/O failure deserves to survive decoding without a creative rewrite.
++	for cut := 0; cut < len(data); cut++ {
++		got, err := ReadDomainSetBin(&slimDomainReader{data[:cut], 1, wantErr})
++		if got != nil || !errors.Is(err, wantErr) {
++			t.Fatalf("read failure at byte %d was lost: %v", cut, err)
++		}
++	}
++}
++
++func TestSlimDomainBinaryBufferOwnership(t *testing.T) {
++	for _, count := range []int{1, 63, 64, 65, 127, 128, 129, 1024} {
++		t.Run(fmt.Sprint(count), func(t *testing.T) {
++			want, data := domainBinaryFixture(t, count)
++			original := append([]byte(nil), data...)
++			for _, step := range []int{1, 2, 7, 8, 15} {
++				got, err := ReadDomainSetBin(&slimDomainReader{data, step, io.EOF})
++				if err != nil {
++					t.Fatal(err)
++				}
++				for i := 0; i < count; i++ {
++					host := fmt.Sprintf("www.node-%d.example.com", i)
++					if !got.Has(host) || !want.Has(host) {
++						t.Fatalf("known member lost with chunk size %d", step)
++					}
++				}
++				var encoded bytes.Buffer
++				if err := got.WriteBin(&encoded); err != nil || !bytes.Equal(original, encoded.Bytes()) {
++					t.Fatal("word order or binary format changed")
++				}
++				got.leaves[0] ^= 1
++				got.labelBitmap[0] ^= 1
++				got.labels[0] ^= 1
++				if !bytes.Equal(original, data) {
++					t.Fatal("decoded buffers alias the input")
++				}
++			}
++		})
++	}
++}
++
++func TestSlimDomainBinaryAllocationGrowth(t *testing.T) {
++	allocs := func(count int) float64 {
++		_, data := domainBinaryFixture(t, count)
++		return testing.AllocsPerRun(10, func() {
++			if _, err := ReadDomainSetBin(bytes.NewReader(data)); err != nil {
++				t.Fatal(err)
++			}
++		})
++	}
++	small, large := allocs(1), allocs(10000)
++	if large > small+8 {
++		t.Fatalf("allocations scale with rule count: %.0f -> %.0f", small, large)
++	}
++}
++
++func FuzzSlimDomainBinaryRoundTrip(f *testing.F) {
++	f.Add([]byte{0, 1, 63, 64, 127, 255})
++	f.Add([]byte{})
++	f.Fuzz(func(t *testing.T, seed []byte) {
++		if len(seed) > 128 {
++			t.Skip()
++		}
++		var builder DomainSetBuilder
++		if err := builder.Insert("anchor.example.com"); err != nil {
++			t.Fatal(err)
++		}
++		for i, value := range seed {
++			pattern := fmt.Sprintf("node-%d-%d.example.com", i, value)
++			if value&1 != 0 {
++				pattern = "+." + pattern
++			}
++			if err := builder.Insert(pattern); err != nil {
++				t.Fatal(err)
++			}
++		}
++		want := builder.Build()
++		var original bytes.Buffer
++		if err := want.WriteBin(&original); err != nil {
++			t.Fatal(err)
++		}
++		got, err := ReadDomainSetBin(&slimDomainReader{original.Bytes(), 1 + len(seed)%17, io.EOF})
++		if err != nil {
++			t.Fatal(err)
++		}
++		for i, value := range seed {
++			host := fmt.Sprintf("node-%d-%d.example.com", i, value)
++			for _, query := range []string{host, "www." + host, "other." + host} {
++				if got.Has(query) != want.Has(query) {
++					t.Fatal("lookup changed after binary round trip")
++				}
++			}
++		}
++		var encoded bytes.Buffer
++		if err := got.WriteBin(&encoded); err != nil || !bytes.Equal(original.Bytes(), encoded.Bytes()) {
++			t.Fatal("binary representation changed")
++		}
++	})
++}
+diff --git a/component/cidr/ipcidr_set_bin_slim_test.go b/component/cidr/ipcidr_set_bin_slim_test.go
+new file mode 100644
+--- /dev/null
++++ b/component/cidr/ipcidr_set_bin_slim_test.go
+@@ -0,0 +1,97 @@
++package cidr
++
++import (
++	"bytes"
++	"encoding/hex"
++	"errors"
++	"io"
++	"strings"
++	"testing"
++)
++
++type slimIPReader struct {
++	data []byte
++	err  error
++}
++
++func (r *slimIPReader) Read(p []byte) (int, error) {
++	if len(p) == 0 {
++		return 0, nil
++	}
++	if len(r.data) == 0 {
++		return 0, r.err
++	}
++	n := copy(p[:1], r.data)
++	r.data = r.data[n:]
++	if len(r.data) == 0 {
++		return n, r.err
++	}
++	return n, nil
++}
++
++func slimIPGolden(t *testing.T) []byte {
++	t.Helper()
++	// Handwritten wire bytes keep the writer out of the witness box.
++	data, err := hex.DecodeString(strings.Join([]string{
++		"010000000000000003",
++		"00000000000000000000ffffc0000201", "00000000000000000000ffffc00002ff",
++		"00000000000000000000ffffc6336400", "00000000000000000000ffffc633647f",
++		"20010db8000000000000000000000001", "20010db80000000000000000000000ff",
++	}, ""))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return data
++}
++
++func TestSlimIPBinaryGoldenAndReadFailures(t *testing.T) {
++	data := slimIPGolden(t)
++	got, err := ReadIpCidrSet(&slimIPReader{data, io.EOF})
++	if err != nil {
++		t.Fatal(err)
++	}
++	queries := []struct {
++		value string
++		want  bool
++	}{
++		{"192.0.2.0", false}, {"192.0.2.1", true}, {"192.0.2.255", true}, {"192.0.3.0", false},
++		{"198.51.100.0", true}, {"198.51.100.127", true}, {"198.51.100.128", false},
++		{"2001:db8::", false}, {"2001:db8::1", true}, {"2001:db8::ff", true}, {"2001:db8::100", false},
++	}
++	for index, query := range queries {
++		if got.IsContainForString(query.value) != query.want {
++			t.Fatalf("golden lookup %d changed", index)
++		}
++	}
++	for index, span := range got.rr {
++		if (index < 2) != span.From().Is4() || (index < 2) != span.To().Is4() {
++			t.Fatal("address family changed")
++		}
++	}
++	var encoded bytes.Buffer
++	if err := got.WriteBin(&encoded); err != nil || !bytes.Equal(data, encoded.Bytes()) {
++		t.Fatal("golden wire representation changed")
++	}
++	wantErr := errors.New("injected reader failure")
++	for cut := 0; cut < len(data); cut++ {
++		result, err := ReadIpCidrSet(&slimIPReader{data[:cut], wantErr})
++		if result != nil || !errors.Is(err, wantErr) {
++			t.Fatalf("read failure at byte %d was lost: %v", cut, err)
++		}
++	}
++}
++
++func TestSlimIPBinaryAllocationGrowth(t *testing.T) {
++	allocs := func(count int) float64 {
++		_, data := cidrBinaryFixture(t, count)
++		return testing.AllocsPerRun(10, func() {
++			if _, err := ReadIpCidrSet(bytes.NewReader(data)); err != nil {
++				t.Fatal(err)
++			}
++		})
++	}
++	small, large := allocs(1), allocs(10000)
++	if large > small+8 {
++		t.Fatalf("allocations scale with range count: %.0f -> %.0f", small, large)
++	}
++}
+diff --git a/rules/provider/mrs_reader_slim_test.go b/rules/provider/mrs_reader_slim_test.go
+new file mode 100644
+--- /dev/null
++++ b/rules/provider/mrs_reader_slim_test.go
+@@ -0,0 +1,170 @@
++package provider
++
++import (
++	"bytes"
++	"encoding/binary"
++	"fmt"
++	"net/netip"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/klauspost/compress/zstd"
++)
++
++func slimMrsStrategy(tb testing.TB, kind string, count int) mrsRuleStrategy {
++	tb.Helper()
++	var strategy mrsRuleStrategy = NewDomainStrategy()
++	if kind == "ipcidr" {
++		strategy = NewIPCidrStrategy()
++	}
++	strategy.Reset()
++	for index := 0; index < count; index++ {
++		if kind == "ipcidr" {
++			strategy.Insert(fmt.Sprintf("10.%d.%d.0/25", index/256, index%256))
++		} else {
++			strategy.Insert(fmt.Sprintf("+.node-%d.example.com", index))
++		}
++	}
++	if kind == "ipcidr" {
++		strategy.Insert("2001:db8::/64")
++	}
++	strategy.FinishInsert()
++	return strategy
++}
++
++func slimMrsRaw(tb testing.TB, strategy mrsRuleStrategy) []byte {
++	tb.Helper()
++	var raw bytes.Buffer
++	raw.Write(MrsMagicBytes[:])
++	raw.WriteByte(strategy.Behavior().Byte())
++	for _, value := range []int64{int64(strategy.Count()), 3} {
++		if err := binary.Write(&raw, binary.BigEndian, value); err != nil {
++			tb.Fatal(err)
++		}
++	}
++	raw.Write([]byte{0xa1, 0xb2, 0xc3})
++	if err := strategy.WriteMrs(&raw); err != nil {
++		tb.Fatal(err)
++	}
++	return raw.Bytes()
++}
++
++func slimMrsEncode(tb testing.TB, raw []byte, crc bool, window int) []byte {
++	tb.Helper()
++	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(crc), zstd.WithWindowSize(window))
++	if err != nil {
++		tb.Fatal(err)
++	}
++	defer encoder.Close()
++	return encoder.EncodeAll(raw, nil)
++}
++
++func slimMrsCheck(tb testing.TB, data []byte, kind string, want mrsRuleStrategy) {
++	tb.Helper()
++	var target ruleStrategy = NewDomainStrategy()
++	if kind == "ipcidr" {
++		target = NewIPCidrStrategy()
++	}
++	parsed, err := rulesMrsParse(data, target)
++	if err != nil {
++		tb.Fatal(err)
++	}
++	if parsed.Count() != want.Count() {
++		tb.Fatal("rule count changed")
++	}
++	var original, encoded bytes.Buffer
++	if err := want.WriteMrs(&original); err != nil {
++		tb.Fatal(err)
++	}
++	if err := parsed.(mrsRuleStrategy).WriteMrs(&encoded); err != nil || !bytes.Equal(original.Bytes(), encoded.Bytes()) {
++		tb.Fatal("decoded rule representation changed")
++	}
++	queries := []*C.Metadata{
++		{Host: "node-0.example.com"}, {Host: "www.node-2.example.com"}, {Host: "absent.example.com"},
++		{DstIP: netip.MustParseAddr("10.0.2.1")}, {DstIP: netip.MustParseAddr("10.0.2.128")},
++		{DstIP: netip.MustParseAddr("2001:db8::1")}, {DstIP: netip.MustParseAddr("2001:db8:1::1")},
++	}
++	for _, query := range queries {
++		if parsed.Match(query, C.RuleMatchHelper{}) != want.Match(query, C.RuleMatchHelper{}) {
++			tb.Fatal("decoded lookup changed")
++		}
++	}
++}
++
++func TestSlimMrsFrameVariants(t *testing.T) {
++	for _, kind := range []string{"domain", "ipcidr"} {
++		for _, count := range []int{3, 10000} {
++			kind, count := kind, count
++			t.Run(fmt.Sprintf("%s/%d", kind, count), func(t *testing.T) {
++				t.Parallel()
++				want := slimMrsStrategy(t, kind, count)
++				raw := slimMrsRaw(t, want)
++				for _, window := range []int{1024, 1 << 20} {
++					for _, crc := range []bool{false, true} {
++						data := slimMrsEncode(t, raw, crc, window)
++						slimMrsCheck(t, data, kind, want)
++					}
++				}
++				// Each frame has its own checksum; the decoded MRS spans all three.
++				var framed []byte
++				boundaries := []int{0, 11, len(raw) / 2, len(raw)}
++				for index := 0; index+1 < len(boundaries); index++ {
++					framed = append(framed, slimMrsEncode(t, raw[boundaries[index]:boundaries[index+1]], true, 1024)...)
++				}
++				slimMrsCheck(t, framed, kind, want)
++			})
++		}
++	}
++}
++
++func TestSlimMrsEveryTruncation(t *testing.T) {
++	for _, kind := range []string{"domain", "ipcidr"} {
++		strategy := slimMrsStrategy(t, kind, 3)
++		data := slimMrsEncode(t, slimMrsRaw(t, strategy), true, 1024)
++		newTarget := func() ruleStrategy {
++			if kind == "ipcidr" {
++				return NewIPCidrStrategy()
++			}
++			return NewDomainStrategy()
++		}
++		for cut := 0; cut < len(data); cut++ {
++			if _, err := rulesMrsParse(data[:cut], newTarget()); err == nil {
++				t.Fatalf("%s accepted frame truncated at byte %d", kind, cut)
++			}
++		}
++		for index := len(data) - 4; index < len(data); index++ {
++			damaged := append([]byte(nil), data...)
++			damaged[index] ^= 1
++			if _, err := rulesMrsParse(damaged, newTarget()); err == nil {
++				t.Fatalf("%s accepted checksum corruption at byte %d", kind, index)
++			}
++		}
++	}
++}
++
++func BenchmarkSlimMrsDecode(b *testing.B) {
++	for _, kind := range []string{"domain", "ipcidr"} {
++		kind := kind
++		b.Run(kind, func(b *testing.B) {
++			count := 50000
++			if kind == "ipcidr" {
++				count = 10000
++			}
++			strategy := slimMrsStrategy(b, kind, count)
++			data := slimMrsEncode(b, slimMrsRaw(b, strategy), true, 1<<20)
++			b.ReportAllocs()
++			b.SetBytes(int64(len(data)))
++			b.ResetTimer()
++			for index := 0; index < b.N; index++ {
++				var target ruleStrategy = NewDomainStrategy()
++				if kind == "ipcidr" {
++					target = NewIPCidrStrategy()
++				}
++				if _, err := rulesMrsParse(data, target); err != nil {
++					b.Fatal(err)
++				}
++			}
++		})
 +	}
 +}

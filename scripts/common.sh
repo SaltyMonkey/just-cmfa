@@ -11,10 +11,12 @@ BUILD_TAGS=(
 )
 TEST_PACKAGES=(
     ./adapter/outbound ./adapter/outboundgroup ./adapter/provider ./common/convert
-    ./component/fakeip ./component/profile/cachefile ./component/resource
-    ./component/nat ./component/cidr ./component/trie ./config ./constant
-    ./hub/route ./listener/inbound ./listener/tproxy ./rules/bundle
-    ./rules/provider ./transport/xhttp ./tunnel
+    ./component/fakeip ./component/geodata ./component/profile/cachefile
+    ./component/resolver ./component/resource ./component/sniffer ./component/tls
+    ./component/updater ./component/nat ./component/cidr ./component/trie ./config
+    ./constant ./dns ./hub/route ./listener ./listener/http ./listener/inbound
+    ./listener/sing_tun ./listener/tproxy ./log ./rules/bundle ./rules/common
+    ./rules/provider ./rules/wrapper ./transport/xhttp ./tunnel
 )
 ABIS=(arm64-v8a armeabi-v7a x86_64 x86 universal)
 

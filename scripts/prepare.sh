@@ -65,7 +65,7 @@ resolve_dependencies() {
 }
 
 test_core() (
-    local source_dir="$1" tags generic_tags http_module
+    local source_dir="$1" tags generic_tags http_module utls_module
     tags="$(IFS=,; printf '%s' "${BUILD_TAGS[*]}")"
     generic_tags="${tags/,cmfa/}"
     cd "$source_dir/$CORE_PATH"
@@ -74,6 +74,9 @@ test_core() (
     go test "$http_module" "$http_module/http2" -count=1 \
         '-run=^(TestTransportClosedHTTP2ConnNotHeldByTimers|TestHTTP2IdleTimerAfterStreamCompletion|TestClientConnIdleTimerAfterStreamCompletion)$'
     go test github.com/metacubex/http/downstreamtests -count=1
+    utls_module="$(tr -d '\r\n' < "$ROOT/patches/utls/module")"
+    go test "$utls_module" -count=1 \
+        '-run=^(TestChrome159ProfileAndTrustAnchors|TestShuffleChromeTLSExtensions|TestEdge158Profile|TestEdge158RawClientHelloFingerprint|TestIOS26Profile|TestSecondaryKeyShareSelectedByServer|TestFirefox162Profile|TestFirefox162HandshakesAndSessionCache|TestMLDSATLS13Handshake|TestMLDSASignatureAlgorithmsCertVersionRange|TestBrowserMLDSASignatureAlgorithmsOnWire|TestECHPaddingAndErrorHandling|TestLoadSessionVerification|TestDecompressCertValidation|TestHandleKeyUpdateAndRetryCount|TestX509KeyPairSetsLeaf|TestReadAtLeast|TestLocalCertificatePopulated|TestVerifyHandshakeSignatureHashUnavailable|TestCurvePreferencesAndSupportsCurve|TestWriteKeyLogWrapsError|TestParsePrivateKeyPrefersPKCS8Error|TestDisabledRSAKexAnd3DESCipherSuites|TestServerMLDSATLS13AndClientCertRejectionOnTLS12|TestSupportsCertificateRejectsMLDSAPreTLS13|TestServerProcessClientHelloRejectsMLDSAPreTLS13|TestProcessServerKeyExchangeRejectsMLDSA|TestServerSignatureAlgorithmsExcludeMLDSAPreTLS13)$'
     # CMFA bypasses IsSafePath. Testing that it also enforces it is rather optimistic.
     go test -tags="$generic_tags" '-run=^TestPath$' -count=1 ./constant
     go test -tags="$tags" '-skip=^TestPath$' -count=1 "${TEST_PACKAGES[@]}"
@@ -107,9 +110,11 @@ write_notice() {
 Unofficial modified MetaCubeX/ClashMetaForAndroid and MetaCubeX/mihomo.
 See DOWNSTREAM.json for exact revisions, date, build tags and patch checksums.
 
-Optional protocols, debug HTTP, rule-bundle extraction and core self-update are
-excluded. SOCKS5 destination resolution, least-connections balancing and the
-fixes listed in the builder README are included.
+Optional protocols, debug HTTP, rule-bundle extraction, per-rule miss
+tracking and core self-update are excluded. SOCKS5 destination resolution,
+least-connections and time-rotation balancing, updated uTLS fingerprints and
+TLS 1.3 ML-DSA support, and the fixes listed in the builder README are
+included.
 
 Android TUN code and with_gvisor/cmfa tags are preserved. Router patch 0011 and
 connections-count API patch 0012 are excluded. App/runtime versions carry a Slim
@@ -118,13 +123,17 @@ Git history. Runtime patch files receive a terminal newline when missing.
 
 Separate Just CMFA application IDs allow installation alongside official CMFA.
 Launcher names and external-control actions use the downstream identity.
+The main-menu header keeps the upstream title with a Just Slim Edition subtitle.
+Default User-Agent uses mihomo/<version>; Override -> Providers -> Send HWID
+can attach ANDROID_ID and device headers to subscription and proxy-provider requests.
 downstream-version-code.txt records the Android versionCode used by Gradle;
 automatic codes count seconds since 2020-01-01 UTC, independently of upstream.
 
-The patched HTTP dependency retains its license under .downstream-deps/http.
-Other Go dependencies are resolved from go.mod/go.sum through the module cache.
-The corresponding builder, patches and instructions are in .downstream-builder.
-Original copyright, GPL-3.0 and third-party license notices remain in effect.
+The patched HTTP and uTLS dependencies retain their licenses under
+.downstream-deps. Other Go dependencies are resolved from go.mod/go.sum through
+the module cache. The corresponding builder, patches and instructions are in
+.downstream-builder. Original copyright, GPL-3.0 and third-party license notices
+remain in effect.
 EOF
     mkdir "$builder"
     for name in scripts patches .github README.md LICENSE; do

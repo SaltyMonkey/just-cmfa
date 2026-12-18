@@ -57,7 +57,7 @@ jobs:
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
         with:
           go-download-base-url: https://github.com/MetaCubeX/go/releases/download/build
-          go-version: '1.26'
+          go-version: '1.27'
           cache: false
 
       - uses: actions/cache@v5
@@ -65,9 +65,9 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-cmfa-go-1.26-${{ inputs.core_sha }}-${{ hashFiles('patches/**') }}
+          key: ${{ runner.os }}-cmfa-go-1.27-${{ inputs.core_sha }}-${{ hashFiles('patches/**') }}
           restore-keys: |
-            ${{ runner.os }}-cmfa-go-1.26-
+            ${{ runner.os }}-cmfa-go-1.27-
 
       - name: Prepare pinned source and test patched packages
         run: |
