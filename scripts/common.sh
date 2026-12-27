@@ -10,13 +10,14 @@ BUILD_TAGS=(
     no_shadowquic no_openvpn no_shadowsocksr no_debug_http no_rule_bundle
 )
 TEST_PACKAGES=(
-    ./adapter/outbound ./adapter/outboundgroup ./adapter/provider ./common/convert
+    ./adapter ./adapter/outbound ./adapter/outboundgroup ./adapter/provider ./common/convert
     ./component/fakeip ./component/geodata ./component/profile/cachefile
     ./component/resolver ./component/resource ./component/sniffer ./component/tls
     ./component/updater ./component/nat ./component/cidr ./component/trie ./config
     ./constant ./dns ./hub/route ./listener ./listener/http ./listener/inbound
     ./listener/sing_tun ./listener/tproxy ./log ./rules/bundle ./rules/common
-    ./rules/provider ./rules/wrapper ./transport/xhttp ./tunnel
+    ./rules/provider ./rules/wrapper ./transport/gun ./transport/jls
+    ./transport/socks5 ./transport/xhttp ./tunnel
 )
 ABIS=(arm64-v8a armeabi-v7a x86_64 x86 universal)
 

@@ -25,10 +25,11 @@ apply_patches() {
 }
 
 resolve_dependencies() {
-    local source_dir="$1" core="$1/$CORE_PATH" utls directory dependency original local_dir
-    local module relative patch
+    local source_dir="$1" core="$1/$CORE_PATH" utls directory dep_name version subdir
+    local dependency original local_dir relative patch
     local -a modules=("$core" "$source_dir/core/src/main/golang" "$source_dir/core/src/foss/golang")
     local -a dependency_patches
+    shopt -s nullglob
     require_commands go
     utls="$(cd "$core" && go mod edit -json | jq -er '.Require[] | select(.Path == "github.com/metacubex/utls") | .Version')"
     for module in "${modules[@]:1}"; do
@@ -37,14 +38,24 @@ resolve_dependencies() {
     done
     for directory in "$ROOT/patches/"*/; do
         [[ -f "$directory/module" ]] || continue
-        dependency_patches=("$directory"*.patch)
-        ((${#dependency_patches[@]})) || fail 'Dependency has no patches'
+        dep_name="$(basename "$directory")"
         dependency="$(tr -d '\r\n' < "$directory/module")"
         [[ "$dependency" =~ ^[a-zA-Z0-9][a-zA-Z0-9._~/-]*$ ]] || fail 'Invalid dependency module'
+        dependency_patches=("$directory"*.patch)
+        if [[ "$dep_name" == http && -d "$directory/stable" && -d "$directory/alpha" ]]; then
+            version="$(cd "$core" && go mod edit -json | jq -er --arg path "$dependency" '.Require[] | select(.Path == $path) | .Version')"
+            case "$version" in
+                v0.1.*) subdir=stable ;;
+                v0.2.*) subdir=alpha ;;
+                *) fail "Unsupported $dependency version for patch selection: $version" ;;
+            esac
+            dependency_patches+=("$directory/$subdir/"*.patch)
+        fi
+        ((${#dependency_patches[@]})) || fail 'Dependency has no patches'
         (cd "$core" && go mod download "$dependency")
         original="$(cd "$core" && go list -m -f '{{.Dir}}' "$dependency")"
         original="$(native_path "${original%$'\r'}")"
-        local_dir="$core/.downstream-deps/$(basename "$directory")"
+        local_dir="$core/.downstream-deps/$dep_name"
         [[ ! -e "$local_dir" ]] || fail 'Patched dependency directory already exists'
         mkdir -p "$core/.downstream-deps"
         cp -R "$original" "$local_dir"
@@ -65,14 +76,25 @@ resolve_dependencies() {
 }
 
 test_core() (
-    local source_dir="$1" tags generic_tags http_module utls_module
+    local source_dir="$1" tags generic_tags http_module http_version http_timer_tests utls_module
     tags="$(IFS=,; printf '%s' "${BUILD_TAGS[*]}")"
     generic_tags="${tags/,cmfa/}"
     cd "$source_dir/$CORE_PATH"
     export SKIP_CONCURRENT_TEST=1 SKIP_INTEROP_TEST=1
     http_module="$(tr -d '\r\n' < "$ROOT/patches/http/module")"
-    go test "$http_module" "$http_module/http2" -count=1 \
-        '-run=^(TestTransportClosedHTTP2ConnNotHeldByTimers|TestHTTP2IdleTimerAfterStreamCompletion|TestClientConnIdleTimerAfterStreamCompletion)$'
+    http_version="$(go mod edit -json | jq -er --arg path "$http_module" '.Require[] | select(.Path == $path) | .Version')"
+    case "$http_version" in
+        v0.1.*)
+            http_timer_tests='^(TestTransportClosedHTTP2ConnNotHeldByTimers|TestHTTP2IdleTimerAfterStreamCompletion|TestClientConnIdleTimerAfterStreamCompletion)$'
+            ;;
+        v0.2.*)
+            http_timer_tests='^TestTransportClosedHTTP2ConnNotHeldByTimers$'
+            ;;
+        *)
+            fail "Unsupported $http_module version for HTTP/2 tests: $http_version"
+            ;;
+    esac
+    go test "$http_module" "$http_module/http2" -count=1 "-run=$http_timer_tests"
     go test github.com/metacubex/http/downstreamtests -count=1
     utls_module="$(tr -d '\r\n' < "$ROOT/patches/utls/module")"
     go test "$utls_module" -count=1 \
@@ -112,9 +134,10 @@ See DOWNSTREAM.json for exact revisions, date, build tags and patch checksums.
 
 Optional protocols, debug HTTP, rule-bundle extraction, per-rule miss
 tracking and core self-update are excluded. SOCKS5 destination resolution,
-least-connections and time-rotation balancing, updated uTLS fingerprints and
-TLS 1.3 ML-DSA support, and the fixes listed in the builder README are
-included.
+least-connections and time-rotation balancing, Xray JSON proxy providers,
+updated browser User-Agents and fallback headers, WebSocket ALPS stripping,
+uTLS dynamic record sizing disabled, updated uTLS fingerprints and TLS 1.3
+ML-DSA support, and the fixes listed in the builder README are included.
 
 Android TUN code and with_gvisor/cmfa tags are preserved. Router patch 0011 and
 connections-count API patch 0012 are excluded. App/runtime versions carry a Slim

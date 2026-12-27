@@ -115,8 +115,10 @@ Disabled: EasyTier, Tailscale, ZeroTier, TrustTunnel, Hysteria 1, ShadowQUIC,
 OpenVPN, ShadowsocksR, HTTP `/debug`, rule-bundle extraction, per-rule miss
 tracking, and core self-updates.
 
-Included: SOCKS5 local destination resolution, `least-connections` and
-`time-rotation` balancing, updated uTLS profiles and Go 1.27 ML-DSA support,
+Included: SOCKS5 local destination resolution and handshake REP checks,
+`least-connections` and `time-rotation` balancing, Xray JSON proxy providers,
+updated browser User-Agents/fallback headers, WebSocket ALPS removal, disabled
+uTLS dynamic record sizing, updated uTLS profiles and Go 1.27 ML-DSA support,
 `mihomo/<version>` default User-Agent, optional HWID headers in Override ->
 Providers, and fixes from JustClash Core Slim. See the builder README and
 build-info.json for details.
